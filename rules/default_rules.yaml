@@ -1,0 +1,166 @@
+rules:
+  - id: SOC-001
+    name: SSH Brute Force Burst
+    description: Detects 5 or more failed SSH/authentication attempts from the same source IP within 120 seconds.
+    severity: HIGH
+    enabled: true
+    mitre:
+      tactic: Credential Access
+      technique_id: T1110
+      technique_name: Brute Force
+    match:
+      event_type:
+        - ssh_failed_login
+        - auth_failed
+    threshold:
+      count: 5
+      window_seconds: 120
+      group_by:
+        - source_ip
+    containment_steps:
+      - Block the offending source IP at the perimeter firewall and host-based IPS/fail2ban.
+      - Verify whether any subsequent successful logins occurred from the same IP or ASN.
+      - Enforce SSH key-based authentication and disable password authentication for privileged accounts.
+
+  - id: SOC-002
+    name: Web SQL Injection Probe
+    description: Detects SQL injection patterns or automated SQLi scanners in HTTP request paths or User-Agent headers.
+    severity: HIGH
+    enabled: true
+    mitre:
+      tactic: Initial Access
+      technique_id: T1190
+      technique_name: Exploit Public-Facing Application
+    match:
+      event_type: http_request
+      any_patterns:
+        - fields:
+            - path
+            - decoded_path
+            - user_agent
+          regex: "(?:\\bunion\\b.*\\bselect\\b|\\bor\\b\\s+['\"]?\\d+['\"]?\\s*=\\s*['\"]?\\d+|'\\s*or\\s*'|;\\s*drop\\s+table|\\bsleep\\(\\d+\\)|\\bsqlmap\\b)"
+          case_insensitive: true
+    containment_steps:
+      - Enable or tighten WAF SQLi blocking rules for the targeted endpoint and offending IP.
+      - Inspect backend database and application logs for 200 OK responses or anomalous queries.
+      - Remediate affected query parameters using parameterized prepared statements.
+
+  - id: SOC-003
+    name: Web Cross-Site Scripting (XSS) Probe
+    description: Detects reflected or stored XSS payload indicators in HTTP request URIs.
+    severity: MEDIUM
+    enabled: true
+    mitre:
+      tactic: Initial Access
+      technique_id: T1190
+      technique_name: Exploit Public-Facing Application
+    match:
+      event_type: http_request
+      any_patterns:
+        - fields:
+            - path
+            - decoded_path
+          regex: "(?:<script\\b|javascript:|\\bonerror\\s*=|\\bonload\\s*=|<svg\\b[^>]*\\bon\\w+=)"
+          case_insensitive: true
+    containment_steps:
+      - Apply WAF XSS signature filtering and rate-limit the source IP.
+      - Review application output encoding and Content-Security-Policy (CSP) headers on affected routes.
+
+  - id: SOC-004
+    name: Web Path Traversal / Local File Inclusion Probe
+    description: Detects directory traversal sequences or attempts to read sensitive system files over HTTP.
+    severity: HIGH
+    enabled: true
+    mitre:
+      tactic: Initial Access
+      technique_id: T1190
+      technique_name: Exploit Public-Facing Application
+    match:
+      event_type: http_request
+      any_patterns:
+        - fields:
+            - path
+            - decoded_path
+          regex: "(?:\\.\\./\\.\\./|/etc/passwd|/etc/shadow|win\\.ini)"
+          case_insensitive: true
+    containment_steps:
+      - Block source IP at the reverse proxy/WAF and verify HTTP response codes for data exposure.
+      - Validate and canonicalize file path inputs against an allowlisted base directory.
+
+  - id: SOC-005
+    name: Off-Hours Privileged Account Login
+    description: Detects successful authentication by privileged/administrative accounts outside business hours (20:00-06:00 UTC).
+    severity: HIGH
+    enabled: true
+    mitre:
+      tactic: Initial Access
+      technique_id: T1078
+      technique_name: Valid Accounts
+    match:
+      event_type:
+        - ssh_accepted_login
+        - admin_login
+        - auth_success
+      fields:
+        user:
+          - root
+          - admin
+          - administrator
+          - sysadmin
+      off_hours:
+        start_hour: 20
+        end_hour: 6
+    containment_steps:
+      - Contact the account owner out-of-band to confirm whether the off-hours login was authorized.
+      - If unauthorized, revoke active sessions, rotate credentials/SSH keys, and isolate the host.
+      - Review post-login shell history, sudo logs, and newly created accounts or persistence artifacts.
+
+  - id: SOC-006
+    name: Suspicious Sudo or Privilege Escalation Activity
+    description: Detects interactive root shells, sensitive credential file access, or unauthorized sudo failures.
+    severity: HIGH
+    enabled: true
+    mitre:
+      tactic: Privilege Escalation
+      technique_id: T1548
+      technique_name: Abuse Elevation Control Mechanism
+    match:
+      event_type:
+        - sudo_exec
+        - sudo_failed
+        - privilege_escalation
+      any_patterns:
+        - fields:
+            - command
+            - message
+          regex: "(?:/bin/(?:ba)?sh\\b|/bin/su\\b|/etc/shadow|/etc/sudoers|chmod\\s+[0-7]*777|user\\s+NOT\\s+in\\s+sudoers|authentication\\s+failure)"
+          case_insensitive: true
+    containment_steps:
+      - Audit /etc/sudoers and host user privileges for unauthorized modifications.
+      - Inspect process tree and bash/zsh history on the affected host for lateral movement or persistence.
+      - Temporarily suspend the originating user account pending incident verification.
+
+  - id: SOC-007
+    name: Network Port Scan / Service Discovery
+    description: Detects probes across 5 or more distinct destination ports from the same source IP within 60 seconds.
+    severity: MEDIUM
+    enabled: true
+    mitre:
+      tactic: Discovery
+      technique_id: T1046
+      technique_name: Network Service Discovery
+    match:
+      event_type:
+        - port_scan_probe
+        - firewall_deny
+        - connection_probe
+    threshold:
+      count: 5
+      window_seconds: 60
+      group_by:
+        - source_ip
+      distinct_field: dest_port
+    containment_steps:
+      - Apply temporary dynamic ingress block for the scanning source IP at perimeter firewalls.
+      - Confirm exposed services on scanned ports are patched and restricted via security groups/ACLs.
+      - Correlate scanner IP against authentication and web application logs for follow-on exploitation.
